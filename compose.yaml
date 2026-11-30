@@ -1,0 +1,98 @@
+name: orbytum
+
+# Stack do Orbytum: PostgreSQL + API (Spring Boot) + build do front-end (npm run build).
+#
+# Uso (nesta pasta, ao lado de ./api e ./front-end):
+#   docker compose up -d
+#
+# - front-build: roda `npm run build` e grava o site estático em ./front-end/dist.
+#   O NGINX do servidor serve essa pasta e encaminha /api para a API (ver nginx-orbytum.conf).
+#   Para gerar de novo após atualizar o front: docker compose up front-build
+# - api: escuta só em 127.0.0.1:${API_PORT} (sem porta pública), para o NGINX do servidor.
+# - db: PostgreSQL publicado na porta ${DB_PUBLIC_PORT}.
+#
+# Todas as configurações e segredos ficam no arquivo .env desta pasta.
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  db:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      POSTGRES_DB: ${DB_NAME:?Defina DB_NAME no .env}
+      POSTGRES_USER: ${DB_USERNAME:?Defina DB_USERNAME no .env}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Defina DB_PASSWORD no .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    ports:
+      - "${DB_BIND_ADDRESS:-0.0.0.0}:${DB_PUBLIC_PORT:-5439}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  api:
+    build:
+      context: ./api
+      dockerfile: Dockerfile
+    pull_policy: build
+    restart: unless-stopped
+    logging: *logging
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DB_URL: jdbc:postgresql://db:5432/${DB_NAME}
+      DB_USERNAME: ${DB_USERNAME}
+      DB_PASSWORD: ${DB_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET:?Defina JWT_SECRET no .env}
+      JWT_EXPIRATION: ${JWT_EXPIRATION:-86400000}
+      ORBYTUM_INITIAL_ADMIN_EMAIL: ${INITIAL_ADMIN_EMAIL:?Defina INITIAL_ADMIN_EMAIL no .env}
+      ORBYTUM_INITIAL_ADMIN_PASSWORD: ${INITIAL_ADMIN_PASSWORD:?Defina INITIAL_ADMIN_PASSWORD no .env}
+      SPRING_MAIL_HOST: ${SPRING_MAIL_HOST:-smtp.gmail.com}
+      SPRING_MAIL_PORT: ${SPRING_MAIL_PORT:-587}
+      SPRING_MAIL_USERNAME: ${SPRING_MAIL_USERNAME:-}
+      SPRING_MAIL_PASSWORD: ${SPRING_MAIL_PASSWORD:-}
+      FRONT_END_URL: ${FRONT_END_URL:?Defina FRONT_END_URL no .env}
+      API_PUBLIC_URL: ${API_PUBLIC_URL:?Defina API_PUBLIC_URL no .env}
+      AWS_REGION: ${AWS_REGION:-sa-east-1}
+      AWS_S3_BUCKET_NAME: ${AWS_S3_BUCKET_NAME:-}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      STORAGE_PROVIDER: ${STORAGE_PROVIDER:-auto}
+      STORAGE_FALLBACK_ENABLED: ${STORAGE_FALLBACK_ENABLED:-true}
+      STORAGE_MAX_FILE_SIZE_BYTES: ${STORAGE_MAX_FILE_SIZE_BYTES:-20971520}
+    ports:
+      # só na interface local: o NGINX do servidor acessa, a internet não
+      - "127.0.0.1:${API_PORT:-8080}:8080"
+
+  # Executa uma vez e termina: gera ./front-end/dist com `npm run build`.
+  # O código é copiado para dentro do container, então o node_modules do host não é alterado.
+  front-build:
+    image: node:22-alpine
+    restart: "no"
+    logging: *logging
+    working_dir: /build
+    environment:
+      VITE_BASE_URL: /api
+    volumes:
+      - ./front-end:/src:ro
+      - ./front-end/dist:/out
+      - npm_cache:/root/.npm
+    command: >
+      sh -c "tar -C /src --exclude=node_modules --exclude=dist -cf - . | tar -xf - -C /build
+      && npm ci --no-audit --no-fund
+      && npm run build
+      && rm -rf /out/* && cp -r dist/. /out/
+      && echo 'Front-end gerado em ./front-end/dist'"
+
+volumes:
+  postgres_data:
+  npm_cache:

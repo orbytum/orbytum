@@ -1,0 +1,13 @@
+# Este repositório versiona só a configuração de deploy; api/ e front-end/ são submódulos.
+/*
+!/.gitignore
+!/.gitmodules
+!/README.md
+!/compose.yaml
+!/.env.example
+!/nginx-orbytum.conf
+!/api
+!/front-end
+
+# Segredos nunca vão para o repositório
+.env
